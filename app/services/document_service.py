@@ -1,23 +1,56 @@
+import os
 from datetime import datetime
-from app.storage.memory_store import documents_store
+from fastapi import UploadFile
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.document import Document
+
+
+UPLOAD_DIR = "uploads"
 
 
 class DocumentService:
+    def __init__(self, db: AsyncSession):
+        self.db = db
 
-    def __init__(self):
-        self.store = documents_store
+    async def create_document_stub(
+        self,
+        filename: str,
+        file_type: str,
+        owner_id: str,
+    ) -> Document:
 
-    def save_document(self, file_name: str, file_type: str):
+        doc = Document(
+            filename=filename,
+            file_type=file_type,
+            uploaded_at=datetime.utcnow(),
+            status="uploaded",
+            owner_id=owner_id,
+        )
 
-        document_id = len(self.store) + 1
+        self.db.add(doc)
+        await self.db.commit()
+        await self.db.refresh(doc)
 
-        document_data = {
-            "id": document_id,
-            "filename": file_name,
-            "file_type": file_type,
-            "uploaded_at": datetime.utcnow()
-        }
+        return doc
 
-        self.store[document_id] = document_data
+    async def save_file(self, doc: Document, file: UploadFile) -> None:
+        """
+        Saves file to disk and updates storage_path.
+        """
 
-        return document_data
+        os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+        storage_path = os.path.join(
+            UPLOAD_DIR,
+            f"{doc.id}_{file.filename}"
+        )
+
+        with open(storage_path, "wb") as f:
+            content = await file.read()
+            f.write(content)
+
+        doc.storage_path = storage_path
+
+        await self.db.commit()
+        await self.db.refresh(doc)

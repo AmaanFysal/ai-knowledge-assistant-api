@@ -1,22 +1,37 @@
-from fastapi import APIRouter, UploadFile, File, HTTPException
+from fastapi import APIRouter, Depends, UploadFile, File, Form
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.session import get_db
 from app.services.document_service import DocumentService
-from app.schemas.document import DocumentResponse
+from app.services.processing_service import ProcessingService
 
-router = APIRouter(prefix="/documents", tags=["Documents"])
-
-service = DocumentService()
-
-ALLOWED_EXTENSIONS = {"pdf", "txt"}
+router = APIRouter(prefix="/documents", tags=["documents"])
 
 
-@router.post("/upload", response_model=DocumentResponse)
-async def upload_document(file: UploadFile = File(...)):
+@router.post("/upload")
+async def upload_document(
+    file: UploadFile = File(...),
+    owner_id: str = Form(...),   # REQUIRED for multi-tenant safety
+    db: AsyncSession = Depends(get_db),
+):
+    document_service = DocumentService(db)
+    processing_service = ProcessingService(db)
 
-    file_extension = file.filename.split(".")[-1].lower()
+    # 1️⃣ Create document stub with owner_id
+    doc = await document_service.create_document_stub(
+        filename=file.filename,
+        file_type=file.filename.split(".")[-1],
+        owner_id=owner_id
+    )
 
-    if file_extension not in ALLOWED_EXTENSIONS:
-        raise HTTPException(status_code=400, detail="Unsupported file type")
+    # 2️⃣ Save file + update storage_path
+    await document_service.save_file(doc, file)
 
-    document = service.save_document(file.filename, file_extension)
+    # 3️⃣ Process (extract + chunk + embed)
+    await processing_service.process_document(doc)
 
-    return document
+    return {
+        "document_id": doc.id,
+        "status": doc.status,
+        "owner_id": doc.owner_id
+    }
